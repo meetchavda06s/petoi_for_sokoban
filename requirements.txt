@@ -1,0 +1,7 @@
+# Python 3.9 - 3.13. Install with:  pip install -r requirements.txt
+opencv-contrib-python>=4.7     # includes cv2.aruco and windows (do NOT also install opencv-python)
+numpy>=1.22
+pyserial>=3.5
+PyYAML>=6.0
+Pillow>=9.0                     # only for tools/make_markers.py
+pytest>=7.0                     # only for the tests
