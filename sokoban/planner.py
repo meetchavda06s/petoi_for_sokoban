@@ -105,19 +105,28 @@ class Grid:
         c = self.cell(xy)
         return self.inside(c) and not self.blocked[c]
 
-    def segment_free(self, a, b):
+    def _samples(self, a, b):
         n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1])) / (self.res * 0.5)) + 1
         for k in range(n + 1):
             t = k / n
-            if not self.free((a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)):
-                return False
-        return True
+            yield (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+
+    def segment_free(self, a, b):
+        return all(self.free(xy) for xy in self._samples(a, b))
 
     def path_blocked(self, path, start_index=0):
-        """True if any remaining segment of a path crosses a blocked cell."""
+        """True if the remaining path crosses a blocked cell.
+
+        A path that starts inside an obstacle zone (astar leaves it by the nearest free cell) is not
+        blocked because of that start: blocked cells before the first free one are ignored. Without this
+        every new plan was 'blocked' again at once and the robot replanned every 0.5 s."""
+        leaving = True
         for k in range(start_index, len(path) - 1):
-            if not self.segment_free(path[k], path[k + 1]):
-                return True
+            for xy in self._samples(path[k], path[k + 1]):
+                if self.free(xy):
+                    leaving = False
+                elif not leaving:
+                    return True
         return False
 
     def nearest_free(self, xy, max_mm=300):

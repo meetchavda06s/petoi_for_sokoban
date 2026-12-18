@@ -44,3 +44,26 @@ def test_start_inside_obstacle_escapes():
     g.build([Obstacle("circle", (500, 500), 70, name="pocketbot")], 130)
     path = g.astar((560, 500), (1200, 700))
     assert path is not None
+
+
+def test_path_that_starts_inside_an_obstacle_zone_is_not_blocked_by_its_start():
+    # The planner lets the robot leave an obstacle zone by the nearest free cell; the blocked check must agree,
+    # otherwise every new plan is "blocked" at once and the robot replans every 0.5 s (run 2: 34 times).
+    g = _grid()
+    g.build([Obstacle("circle", (750, 500), 30, name="cup")], 130)
+    start, goal = (800, 500), (1300, 500)            # start 50 mm from the cup: inside its zone
+    assert not g.free(start)
+    path = g.astar(start, goal)
+    assert path is not None
+    assert not g.path_blocked(path)
+
+
+def test_new_obstacle_on_the_remaining_path_is_still_detected():
+    g = _grid()
+    g.build([], 130)
+    path = g.astar((300, 500), (1200, 500))
+    g.build([Obstacle("circle", (750, 500), 30, name="cup")], 130)
+    assert g.path_blocked(path)
+    # ... also when the robot itself already stands in the zone of another obstacle
+    g.build([Obstacle("circle", (330, 500), 30, name="cup"), Obstacle("circle", (750, 500), 30, name="cup")], 130)
+    assert g.path_blocked(path)
