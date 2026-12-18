@@ -248,6 +248,13 @@ class Task:
         return all(pl.dist_to_path((x, y), [start, end]) >= radius + r + clearance
                    for x, y, r in self._floor_obstacles())
 
+    def _turn_clear_dist(self):
+        """Closest marker -> cup distance at which a turn on the spot is allowed by _cylinder_danger:
+        claw sweep + cup radius + clearance."""
+        cfg = self.cfg
+        sweep = max(cfg.petoi.radius, cfg.safety.get("cylinder_sweep_mm", 150))
+        return sweep + cfg.markers.cylinder.radius + cfg.safety.get("cylinder_clearance_mm", 10)
+
     def _cylinder_danger(self, p, cmd, include_pickup=True):
         if p is None or cmd == "stop":
             return None
@@ -795,10 +802,16 @@ class Task:
             self.retry(t, "stand-off too close to the edge of the camera view", back_state)
             return
         self._adapt_step(errd, derr, tol_a, tol_d)
-        if self.state == "ALIGN" and abs(errd) > tol_a and d < self._grip_align_dist() - tol_d:
-            self.align_cont = None
-            self._pulse(t, "backward", self._step_time("back", -derr, c.align_back_speed, c.align_back_startup))
-            return
+        if self.state == "ALIGN" and abs(errd) > tol_a:
+            # Turning needs more room than the stand-off tolerance band gives: back off to a safe turning
+            # distance first (run 8: stand-off band 172-184 mm, but turns were refused below 175 mm).
+            turn_d = self._turn_clear_dist() + tol_d
+            if d < max(standoff - tol_d, turn_d):
+                self.align_cont = None
+                back_to = max(standoff, turn_d + tol_d)
+                self._pulse(t, "backward", self._step_time("back", back_to - d, c.align_back_speed,
+                                                           c.align_back_startup))
+                return
         cont_d = c.get("align_continuous_mm", 0)
         cont_a = c.get("align_continuous_deg", 0)
         # Far off: move continuously while the camera watches (short pulses barely start a gait,

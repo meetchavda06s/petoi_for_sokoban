@@ -240,3 +240,33 @@ def test_refused_pick_is_written_to_the_log(task):
     assert len(events) == 1 and events[0][0] == "SAFETY" and "pick not started" in events[0][1]
     task._log_refusal(16.0, "pick", "A cup stands in the claw's path (203 mm ahead, 54 mm beside)")
     assert len(events) == 2
+
+
+def _lab_task_aligning(distance_mm, heading_deg):
+    """Lab config, ALIGN state, robot `distance_mm` west of a cup at (500, 500), heading off by heading_deg."""
+    cfg = config.apply_lab_setup(config.load())
+    log = RunLogger(cfg, "test", enabled=False)
+    log.set_time(0)
+    task = Task(cfg, World(cfg), Grid(cfg), NullPetoi(cfg, log), log)
+    task.enter("ALIGN", 0)
+    task.world.update({task.ids["petoi"]: (500.0 - distance_mm, 500.0, math.radians(heading_deg), 20),
+                       task.ids["cylinder"]: (500.0, 500.0, 0.0, 20)}, 0.1)
+    return task
+
+
+def test_misaligned_robot_inside_the_turn_limit_backs_off_instead_of_turning():
+    # 174 mm is inside the stand-off band (172-184) but under the 175 mm turn limit: turning there is refused
+    task = _lab_task_aligning(174, 20)
+    assert task._cylinder_danger(task.world.get(task.ids["petoi"]), "turn_left")
+    events = []
+    task.log.event = lambda t, kind, msg: events.append(kind)
+    task.s_align(0.1)
+    assert task.robot.last == task.cfg.commands.backward
+    assert "SAFETY" not in events          # a planned back-off, not the "blocked: backward for room" fallback
+
+
+def test_misaligned_robot_with_room_turns_toward_the_cup():
+    task = _lab_task_aligning(190, 20)
+    task.s_align(0.1)
+    assert task.robot.last == task.cfg.commands.turn_right      # +20 deg: the cup is to the right
+    assert task.safety_msg is None

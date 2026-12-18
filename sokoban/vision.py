@@ -51,6 +51,11 @@ class MarkerDetector:
         p = cv2.aruco.DetectorParameters()
         p.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
         p.adaptiveThreshWinSizeMax = 53
+        # Small markers (~25 px from the lab ceiling camera) next to the dark robot body: sample each cell
+        # at a higher resolution and skip more of the blurred cell edges. On the run 7 recording this took the
+        # Petoi marker from 81 % to 100 % of frames, with no extra time (the OpenCV defaults are 4 and 0.13).
+        p.perspectiveRemovePixelPerCell = 8
+        p.perspectiveRemoveIgnoredMarginPerCell = 0.18
         self.params = p
         self.dict = cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, dictionary))
         self.families = [(self._make(self.dict), None)]
