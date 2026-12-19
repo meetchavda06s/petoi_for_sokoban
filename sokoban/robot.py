@@ -94,6 +94,11 @@ class Robot:
     def stop(self):
         self.command("stop")
 
+    def resend(self):
+        """Send the current gait again (the board sometimes drops a token sent right after another)."""
+        with self.lock:
+            self.sent = None
+
     def do(self, name, wait_s=0.0, echo=True):
         """Send a one-shot skill now, wait for its token echo (best effort), then wait wait_s."""
         tok = self.token(name)
@@ -261,6 +266,9 @@ class NullRobot:
         pass
 
     def stop(self):
+        pass
+
+    def resend(self):
         pass
 
     def do(self, name, wait_s=0.0, echo=True):

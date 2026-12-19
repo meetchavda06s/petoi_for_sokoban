@@ -11,7 +11,7 @@ from sokoban.field import Field
 CFG = config.load()
 F = Field(CFG.field)
 PC = CFG.petoi
-MARGIN = CFG.cups.radius + PC.robot_radius_mm + PC.clearance_mm
+MARGIN = CFG.cups.radius + PC.half_width_mm + PC.clearance_mm
 RECT = F.rect(MARGIN)
 
 
@@ -44,7 +44,7 @@ def test_route_goes_around_the_paper_not_over_it():
 
 
 def test_route_keeps_exact_clearance_to_a_stray_cup():
-    cup = (-600.0, 200.0, 15 + PC.robot_radius_mm + PC.clearance_mm)
+    cup = (-600.0, 200.0, 15 + PC.half_width_mm + PC.clearance_mm)
     start, goal = (-600.0, 20.0), (-600.0, 380.0)
     path = plan.route(start, goal, [cup], RECT)
     assert path and len(path) >= 2
@@ -80,3 +80,43 @@ def test_floor_bounds_force_the_route_around_the_open_side():
     walled = plan.route(start, goal, [], RECT, bounds=(-1000, -1000, 270, 1000))
     assert walled and all(p[0] <= 270 for p in walled) and any(p[0] < 0 for p in walled)
     assert free and any(p[0] > 270 for p in free) or free     # without the wall the other side is allowed
+
+
+def _petoi_with_cups(nodes):
+    from sokoban.mover import Petoi
+    from sokoban.robot import NullRobot
+    scene = type("S", (), {"calib": type("C", (), {"mirrored": False})(), "other_robots": lambda self, a: []})()
+    p = Petoi(CFG, F, scene, NullRobot())
+    p._cups = lambda: [(*F.xy(rc), 0, 0) for rc in nodes]
+    return p
+
+
+def test_route_may_cross_the_paper_and_keeps_the_exact_clearances():
+    p = _petoi_with_cups([(1, 0), (2, 0), (1, 1), (4, 1)])
+    pose = (-250.0, 0.0, 0.0)
+    path, goal, n = p._route_to_node((4, 1), PC.pick_reach_mm, False, pose)
+    pts = [pose[:2]] + list(path)
+    assert any(0 < x < F.w and 0 < y < F.h for x, y in pts[1:]) or plan.length(pose[:2], path) < 450
+    for c in p._circles(False, pose, exclude=F.xy((4, 1))):
+        assert all(not plan.seg_hits_circle(a, b, c[:3]) for a, b in zip(pts, pts[1:]))      # walking past
+        assert all(math.dist(q, c[:2]) >= plan.turn_r(c) - 1e-6 for q in path)            # turning
+
+
+def test_standing_spot_is_not_chosen_where_the_claw_would_reach_over_another_cup():
+    p = _petoi_with_cups([(0, 1), (0, 2)])
+    node = F.xy((0, 1))
+    circles = p._circles(False, (-400.0, 0.0, 0.0), exclude=node)
+    along_row = (1.0, 0.0)                     # standing on (0, 2)'s side: the claw would pass over (0, 2)
+    assert not p._approach_ok(node, along_row, PC.pick_reach_mm, circles)
+    assert p._approach_ok(node, (0.0, -1.0), PC.pick_reach_mm, circles)       # straight from outside is free
+
+
+def test_footprint_guard_refuses_a_turn_that_sweeps_the_claw_over_a_cup():
+    p = _petoi_with_cups([(1, 1)])
+    cup = F.xy((1, 1))
+    pose = (cup[0] - 150.0, cup[1] - 60.0, 0.0)          # cup in front and a bit to the left of the claw
+    assert p._hits(pose, "spin_left", False)                # turning left swings the claw into it
+    assert p._hits(pose, "forward", False)
+    assert not p._hits((cup[0] - 400.0, cup[1], 0.0), "forward", False)
+    p._target = cup                                          # the cup being picked is not an obstacle
+    assert not p._hits((cup[0] - 182.0, cup[1], 0.0), "forward", False)

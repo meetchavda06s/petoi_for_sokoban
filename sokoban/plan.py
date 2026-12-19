@@ -1,7 +1,11 @@
 """Shortest collision-free route for the robot centre: visibility graph + Dijkstra.
 
-Obstacles are circles (x, y, R) and one rectangle (the paper). They are already inflated by
-cup radius + robot radius + clearance, so the route keeps exactly that gap and nothing more.
+Obstacles are circles (x, y, R) or (x, y, R_pass, R_turn), already grown by cup radius + robot size +
+clearance, so the route keeps exactly that gap and nothing more:
+  R_pass: walking straight past (half the robot's width),
+  R_turn: where the robot turns on the spot (the claw swings round: its reach).
+Waypoints (where it turns) keep R_turn, straight legs keep R_pass. An optional rectangle is a keep-out
+area (not used for the paper any more: the Petoi may cross it between the cups).
 """
 import heapq
 import math
@@ -39,7 +43,11 @@ def inside_rect(p, r, tol=1e-6):
 
 
 def clear(a, b, circles, rect):
-    return not any(seg_hits_circle(a, b, c) for c in circles) and not (rect and seg_hits_rect(a, b, rect))
+    return not any(seg_hits_circle(a, b, c[:3]) for c in circles) and not (rect and seg_hits_rect(a, b, rect))
+
+
+def turn_r(c):
+    return c[3] if len(c) > 3 else c[2]
 
 
 def route(start, goal, circles, rect=None, n=16, bounds=None):
@@ -49,7 +57,8 @@ def route(start, goal, circles, rect=None, n=16, bounds=None):
     start = tuple(start)
     # an obstacle the robot already stands in (it drifted, or another robot came close) is shrunk to just
     # outside the robot: otherwise every segment from the start hits it and the robot could never walk away
-    circles = [(x, y, min(R, math.dist(start, (x, y)) - 1.0)) for x, y, R in circles]
+    d0 = lambda c: math.dist(start, c[:2]) - 1.0
+    circles = [(c[0], c[1], min(c[2], d0(c)), min(turn_r(c), max(d0(c), c[2]))) for c in circles]
     circles = [c for c in circles if c[2] > 0]
     first = []
     if rect and inside_rect(start, rect):
@@ -62,14 +71,15 @@ def route(start, goal, circles, rect=None, n=16, bounds=None):
         return None
     k = 1.0 / math.cos(math.pi / n)      # polygon drawn around each circle, never inside it
     pts = [start, tuple(goal)]
-    for x, y, R in circles:
+    for c in circles:
+        x, y, R = c[0], c[1], turn_r(c) + 1.0
         pts += [(x + R * k * math.cos(2 * math.pi * j / n), y + R * k * math.sin(2 * math.pi * j / n))
                 for j in range(n)]
     if rect:
         x0, y0, x1, y1 = rect
         pts += [(x0 - EPS, y0 - EPS), (x1 + EPS, y0 - EPS), (x1 + EPS, y1 + EPS), (x0 - EPS, y1 + EPS)]
     pts = [p for i, p in enumerate(pts)
-           if i < 2 or (all(math.dist(p, (x, y)) >= R - 1e-6 for x, y, R in circles)
+           if i < 2 or (all(math.dist(p, c[:2]) >= turn_r(c) - 1e-6 for c in circles)
                         and not (rect and inside_rect(p, rect))
                         and (bounds is None or (bounds[0] <= p[0] <= bounds[2] and bounds[1] <= p[1] <= bounds[3])))]
     dist, prev, pq = {0: 0.0}, {}, [(0.0, 0)]

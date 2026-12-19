@@ -4,12 +4,14 @@ move_cup(src, dst) -> {"status": "done"} or {"status": "failed", "reason": "..."
 Nodes are (row, col). The camera is the only sensor: the route is planned once per leg, the walk is
 steered at camera rate, and everything near a cup is done in short bursts (walk, stop, look again).
 """
+import json
 import math
+import os
 import threading
 import time
 import traceback
 
-from . import plan
+from . import config, plan
 from .log import log
 from .robot import put_down, shut_claw, hold_arm
 
@@ -39,6 +41,7 @@ class Petoi:
         self.creep = float(self.c.creep_mm_s)
         self._deadline = math.inf
         self._arm_held = False
+        self._target, self._carrying = None, False   # for the footprint guard
 
     # ------------------------------------------------------------------ small helpers
     def _check(self):
@@ -133,45 +136,76 @@ class Petoi:
             self._arm_held = False
 
     # ------------------------------------------------------------------ obstacles and routes
-    def _robot_r(self, carrying):
-        return self.pc.robot_radius_mm + (self.pc.carry_extra_mm if carrying else 0.0)
+    def _front(self, carrying):
+        """Marker centre -> farthest point in front (claw tip, or the front of the cup in the claw)."""
+        return self.pc.carry_front_mm if carrying else self.pc.front_reach_mm
 
-    def _circles(self, carrying, pose):
-        """Cups outside the paper (the paper itself is one rectangle), inflated by cup + robot radius + clearance."""
-        r, paper = self.cc.radius, self.field.rect(self.cc.radius)
+    def _circles(self, carrying, pose, exclude=None):
+        """Every cup (on the paper too: the Petoi may walk between them) and every other robot, as
+        (x, y, R_pass, R_turn): R_pass = its radius + half the robot's width + clearance (walking past),
+        R_turn = its radius + the robot's front reach + clearance (turning on the spot next to it).
+        exclude: the cup to be picked (the robot walks up to it)."""
+        r, clr, hw, fr = self.cc.radius, self.pc.clearance_mm, self.pc.half_width_mm, self._front(carrying)
         out = []
         for x, y, _, _ in self._cups():
-            if paper[0] < x < paper[2] and paper[1] < y < paper[3]:
-                continue
             if carrying and math.dist((x, y), pose[:2]) < self.pc.pick_reach_mm + 40:
                 continue                                     # the cup in the claw
-            out.append((x, y, r + self._robot_r(carrying) + self.pc.clearance_mm))
-        for x, y in self._others():                          # other robots (lab 2026-12-19: walked into the other team's Petoi)
-            out.append((x, y, self.pc.other_robot_mm + self._robot_r(carrying) + self.pc.clearance_mm))
+            if exclude and math.dist((x, y), exclude) < self.cc.snap_mm:
+                continue
+            out.append((x, y, r + hw + clr, r + fr + clr))
+        ro = self.pc.other_robot_mm                          # other robots (lab 2026-12-19: walked into the other team's Petoi)
+        for x, y in self._others():
+            out.append((x, y, ro + hw + clr, ro + fr + clr))
         return out
 
     def _others(self):
         f = getattr(self.scene, "other_robots", None)
         return f(self.c.other_max_age_s) if f else []
 
-    def _rect(self, carrying):
-        return self.field.rect(self.cc.radius + self._robot_r(carrying) + self.pc.clearance_mm)
-
     def _on_floor(self, p):
         lim = self.pc.get("floor_mm")
         return not lim or (lim[0] <= p[0] <= lim[2] and lim[1] <= p[1] <= lim[3])
 
+    def _directions(self, rc):
+        """Directions (unit vectors, node -> robot) the robot may come from: all around (petoi.approach_dirs),
+        or only straight out of the paper's sides when the field must not be entered."""
+        if not self.pc.get("cross_field", True):
+            return self.field.normals(rc)
+        k = int(self.pc.approach_dirs)
+        return [(round(math.cos(2 * math.pi * i / k), 6), round(math.sin(2 * math.pi * i / k), 6)) for i in range(k)]
+
+    def _approach_ok(self, node, n, reach, circles):
+        """Standing spot and the line in to the node are free: the body walks pre-spot -> spot (R_pass), turns
+        at the pre-spot (R_turn), and the claw reaches on from the spot to the node (claw_half_mm)."""
+        pre = self.field.spot_xy(node, n, reach, self.pc.slow_zone_mm)
+        spot = self.field.spot_xy(node, n, reach)
+        claw = self.cc.radius + self.pc.claw_half_mm + self.pc.clearance_mm
+        for c in circles:
+            # turning at the pre-spot keeps R_turn; where the walk really stops (within waypoint_last_tol_mm) every
+            # turn is checked against the robot's outline by the footprint guard (_safe_gait)
+            if math.dist(pre, c[:2]) < plan.turn_r(c) or plan.seg_hits_circle(pre, spot, c[:3]) \
+                    or plan.seg_hits_circle(spot, node, (c[0], c[1], claw)):
+                return False
+        return True
+
     def _route_to_node(self, rc, reach, carrying, pose=None, strict=True, only=None):
-        """(path, goal): shortest route from `pose` to the point `slow_zone` before the standing spot of node rc.
-        None if there is no route and not strict (while walking the old route is kept for a moment then)."""
+        """(path, goal, direction): shortest route from `pose` to the point `slow_zone` before the standing spot
+        of node rc, over all free approach directions. None if there is no route and not strict (while walking
+        the old route is kept for a moment then)."""
         pose = pose or self._pose()
-        circles, rect, best, off_floor = self._circles(carrying, pose), self._rect(carrying), None, 0
-        for n in ([only] if only else self.field.normals(rc)):
+        node = self.field.xy(rc)
+        circles = self._circles(carrying, pose, exclude=None if carrying else node)
+        dirs = [only] if only else self._directions(rc)
+        best, off_floor, blocked = None, 0, 0
+        for n in dirs:
             pre = self.field.spot(rc, n, reach, self.pc.slow_zone_mm)
             if not self._on_floor(self.field.spot(rc, n, reach)) or not self._on_floor(pre):
                 off_floor += 1                             # that side has no floor (glass edge, wall)
                 continue
-            path = plan.route(pose[:2], pre, circles, rect, bounds=self.pc.get("floor_mm"))
+            if not self._approach_ok(node, n, reach, circles):
+                blocked += 1                               # another cup in the way of the body or the claw
+                continue
+            path = plan.route(pose[:2], pre, circles, None, bounds=self.pc.get("floor_mm"))
             if path is None:
                 continue
             L = plan.length(pose[:2], path)
@@ -180,10 +214,11 @@ class Petoi:
         if best is None:
             if not strict:
                 return None
-            if off_floor == len(self.field.normals(rc)):
+            if off_floor == len(dirs):
                 raise Failed(f"node {rc} is too close to the glass edge: the Petoi has no floor to stand on "
                              f"(floor limit petoi.floor_mm). Move the paper away from the edge, or pick another node")
-            raise Failed(f"no route to the standing spot in front of node {rc}")
+            raise Failed(f"no route to a standing spot at node {rc} ({off_floor} directions off the floor, "
+                         f"{blocked} blocked by other cups)")
         return best[1], best[2], best[3]
 
     # ------------------------------------------------------------------ walking
@@ -205,6 +240,7 @@ class Petoi:
         now = time.monotonic()
         t_plan = t_log = t_best = now
         t_noroute, key, best = None, None, 0.0
+        watch = (None, None, now)               # (gait, pose, since): a gait that does not move the robot is resent
         t_end = now + max(60.0, 8.0 * plan.length(pose[:2], path) / self.speed + 30.0)
         while True:
             self._check()
@@ -251,13 +287,33 @@ class Petoi:
                 # careful: short step, stand, look again. No arcs here (an arc also walks ~16 cm forward), and a
                 # forward step covers at most half the distance left: the picture lags the robot (lab 2026-12-19:
                 # it overshot by 11 cm and the claw reached over the cup)
-                if abs(err) > c.turn_on_deg:
-                    self._burst(self._turn_name(err, spin=True), c.spin_min_s)
-                else:
-                    self._burst("forward", min(c.slow_burst_s, c.gait_lag_s + 0.5 * d / self.speed))
-                turning = None
+                g = self._turn_name(err, spin=True) if abs(err) > c.turn_on_deg else "forward"
+                safe = self._safe_gait(pose, g, carrying)
+                if safe is None:
+                    raise Failed("every move from here would touch another cup or robot")
+                secs = c.spin_min_s if safe.startswith("spin") else (
+                    0.6 if safe == "back" else min(c.slow_burst_s, c.gait_lag_s + 0.5 * d / self.speed))
+                self._burst(safe, secs)
+                turning, t_plan = None, 0.0                   # look again and plan again at once
                 continue
-            self.robot.command(turning or "forward")
+            gait = self._safe_gait(pose, turning or "forward", carrying)
+            if gait != (turning or "forward"):
+                self._stop()
+                if gait is None:
+                    raise Failed("every move from here would touch another cup or robot")
+                self._burst(gait, c.spin_min_s if gait.startswith("spin") else 0.6)
+                turning, t_plan = None, 0.0
+                continue
+            self.robot.command(gait)
+            if gait != watch[0]:
+                watch = (gait, pose, now)
+            elif now - watch[2] > c.stall_s:
+                moved = math.dist(pose[:2], watch[1][:2])
+                turned = abs(wrap_deg(pose[2] - watch[1][2]))
+                if moved < 15 and turned < 5:   # lab 2026-12-19: kvtR lost, robot stood still 25 s, then "stuck"
+                    log(f"[walk] {gait} did not move the robot for {c.stall_s:.0f} s: sending it again")
+                    self.robot.resend()
+                watch = (gait, pose, now)
             if now - t_log > 2.0:
                 t_log = now
                 log(f"[walk] {len(path)} waypoint(s) left, next {d:.0f} mm, goal {math.dist(pose[:2], goal):.0f} mm, "
@@ -281,6 +337,7 @@ class Petoi:
                 side.append(r[2])
             return r
         self._drive(route, carrying)
+        return side[0] if side else None
 
     def _burst(self, name, secs):
         """One short gait burst, then stand still and look again. Learns the real speed."""
@@ -313,6 +370,72 @@ class Petoi:
                 best = (f, side)
         return best
 
+    # ------------------------------------------------------------------ footprint guard (DWA-style check)
+    def _footprint(self, carrying):
+        """The robot outline in its own frame (x forward, y left), as rectangles (x0, x1, y0, y1):
+        the body with the legs, and the arm with the claw (or the cup in it) in front."""
+        pc = self.pc
+        return [(-pc.rear_mm, pc.body_front_mm, -pc.half_width_mm, pc.half_width_mm),
+                (pc.body_front_mm, self._front(carrying), -pc.claw_half_mm, pc.claw_half_mm)]
+
+    def _poses_of(self, pose, gait):
+        """Where the next short piece of this gait takes the robot (several poses, so the sweep is covered)."""
+        x, y, h = pose
+        c = self.c
+        flip = bool(self.scene.calib.mirrored) ^ bool(c.swap_turn)
+        inc = "right" if flip else "left"                     # the gait that increases the heading
+        out = []
+        if gait in ("forward", "creep", "back", "back_free"):
+            ahead = c.guard_ahead_mm if gait in ("forward", "creep") else -c.guard_ahead_mm
+            for k in range(1, 5):
+                d = ahead * k / 4
+                out.append((x + d * math.cos(math.radians(h)), y + d * math.sin(math.radians(h)), h))
+        elif gait.startswith("spin_") or gait in ("left", "right"):
+            sign = 1 if gait.endswith(inc) else -1
+            for k in range(1, 5):
+                a = h + sign * c.guard_turn_deg * k / 4
+                d = 0.0 if gait.startswith("spin_") else c.guard_ahead_mm * k / 4    # an arc also walks forward
+                out.append((x + d * math.cos(math.radians(a)), y + d * math.sin(math.radians(a)), a))
+        return out
+
+    def _hits(self, pose, gait, carrying):
+        """(x, y) of the first cup or robot the outline would touch during the next piece of `gait`, or None.
+        The cup being picked (self._target) and the cup in the claw are not obstacles."""
+        r, clr = self.cc.radius, self.pc.clearance_mm
+        obs = []
+        for x, y, _, _ in self._cups():
+            if carrying and math.dist((x, y), pose[:2]) < self.pc.pick_reach_mm + 40:
+                continue
+            if self._target and math.dist((x, y), self._target) < self.cc.snap_mm:
+                continue
+            obs.append((x, y, r + clr))
+        obs += [(x, y, self.pc.other_robot_mm + clr) for x, y in self._others()]
+        rects = self._footprint(carrying)
+        for px, py, ph in [pose] + self._poses_of(pose, gait):
+            ch, sh = math.cos(math.radians(ph)), math.sin(math.radians(ph))
+            for ox, oy, R in obs:
+                lx, ly = (ox - px) * ch + (oy - py) * sh, -(ox - px) * sh + (oy - py) * ch
+                for x0, x1, y0, y1 in rects:
+                    if math.hypot(max(x0 - lx, 0.0, lx - x1), max(y0 - ly, 0.0, ly - y1)) < R:
+                        return (ox, oy)
+        return None
+
+    def _safe_gait(self, pose, gait, carrying):
+        """The gait itself if it touches nothing; else the other turn direction, or 'back', or None (stand)."""
+        if not self._hits(pose, gait, carrying):
+            return gait
+        hit = self._hits(pose, gait, carrying)
+        alt = []
+        if gait.startswith("spin_"):
+            alt.append("spin_right" if gait == "spin_left" else "spin_left")   # turn the long way round
+        alt.append("back")
+        for g in alt:
+            if not self._hits(pose, g, carrying):
+                log(f"[guard] {gait} would touch the object at ({hit[0]:.0f},{hit[1]:.0f}): {g} instead")
+                return g
+        log(f"[guard] {gait} would touch the object at ({hit[0]:.0f},{hit[1]:.0f}) and so would every way out: standing")
+        return None
+
     def _final(self, target, reach, heading_tol=None):
         """Short bursts until the marker is `reach` from target and faces it. Logs every step."""
         c = self.c
@@ -328,7 +451,7 @@ class Petoi:
                 name = self._turn_name(err, spin=True)
                 secs = min(c.burst_max_s, max(c.spin_min_s, 0.8 * abs(err) / self.turn_rate))
             elif rem > self.pc.reach_tol_mm and rem < c.creep_zone_mm:
-                name, secs = "creep", min(c.burst_max_s, max(c.creep_min_s, 0.7 * rem / self.creep))
+                name, secs = "creep", min(c.burst_max_s, max(c.creep_min_s, c.gait_lag_s + 0.7 * rem / self.creep))
             elif rem > self.pc.reach_tol_mm:
                 name, secs = "forward", min(c.burst_max_s, c.gait_lag_s + 0.6 * rem / self.speed)
             elif rem < -1.5 * self.pc.reach_tol_mm:
@@ -336,6 +459,11 @@ class Petoi:
             else:
                 self._say(f"in position: {rem:+.0f} mm, heading error {err:+.1f} deg")
                 return
+            safe = self._safe_gait(pose, name, self._carrying)
+            if safe is None:
+                raise Failed("every move from here would touch another cup or robot")
+            if safe != name:
+                name, secs = safe, (0.6 if safe == "back" else secs)
             log(f"[final] step {k}: {rem:+.0f} mm to go, heading error {err:+.1f} deg -> {name} {secs:.2f} s")
             self._burst(name, secs)
         raise Failed("could not reach the grasp position")
@@ -347,6 +475,7 @@ class Petoi:
             cup = self._cup_at(node, self.cc.snap_mm)
             if cup is None:
                 raise Failed(f"cup not at node {rc}")
+            self._target, self._carrying = node, False
             self._say(f"walking to node {rc} (pick, try {attempt})")
             self._go(rc, reach, False)
             self._say("final approach")
@@ -370,21 +499,26 @@ class Petoi:
 
     def _place(self, rc):
         node, reach = self.field.xy(rc), self.pc.place_reach_mm
+        self._target, self._carrying = None, True
         self._say(f"walking to node {rc} (place)")
-        self._go(rc, reach, True)
-        aim, reach_eff = node, reach
+        normal = self._go(rc, reach, True)
+        key = f"{rc[0]},{rc[1]} from {normal[0]:+.0f},{normal[1]:+.0f}" if normal else None
+        b_along, b_side = self._bias().get(key, (0.0, 0.0))   # learned for this node and side (calibration, floor)
+        fwd_corr, side = b_along, b_side
         held = self._held_cup()
         if held:
             log(f"[petoi] held cup: {held[0]:.0f} mm forward, {held[1]:+.0f} mm sideways of the marker")
             hf = self.pc.get("held_fwd_mm")
             if hf is not None:                 # stand so that THIS grip puts the cup on the node (grip depth varies)
-                pose = self._pose()
-                ux, uy = node[0] - pose[0], node[1] - pose[1]
-                n = math.hypot(ux, uy) or 1.0
-                side = held[1] - self.pc.get("held_side_mm", 0.0)
-                aim = (node[0] + uy / n * side, node[1] - ux / n * side)     # node - left * side
-                reach_eff = reach + max(-60.0, min(60.0, held[0] - hf))
-                log(f"[petoi] grip correction: stand {reach_eff - reach:+.0f} mm back, aim {side:+.0f} mm to the side")
+                fwd_corr += max(-60.0, min(60.0, held[0] - hf))
+                side += held[1] - self.pc.get("held_side_mm", 0.0)
+        pose = self._pose()
+        ux, uy = node[0] - pose[0], node[1] - pose[1]
+        n = math.hypot(ux, uy) or 1.0
+        aim = (node[0] + uy / n * side, node[1] - ux / n * side)     # node - left * side
+        reach_eff = reach + fwd_corr
+        log(f"[petoi] correction: stand {fwd_corr:+.0f} mm back, aim {side:+.0f} mm to the side "
+            f"(learned for node {rc} from this side: {b_along:+.0f} along, {b_side:+.0f} sideways)")
         self._say("final approach")
         self._final(aim, reach_eff, self.pc.place_heading_tol_deg)   # each degree is 3.4 mm sideways at the node
         self._free_arm()
@@ -400,7 +534,9 @@ class Petoi:
                 break                                                    # the nodes (lab 2026-12-19: false FAILED)
             self._sleep(0.8)
             self.scene.wait_frame_after(time.monotonic())
-        self._log_offset(rc, node)
+        off = self._log_offset(rc, node)
+        if off and key and self._cup_at(node, self.cc.place_tol_mm) is not None:
+            self._learn(key, off)
         if self._cup_at(node, self.cc.place_tol_mm) is None:
             pose = self._pose()
             near = [(round(x), round(y)) for x, y, _, _ in self._cups() if math.dist((x, y), node) < 300]
@@ -450,15 +586,39 @@ class Petoi:
         cup, pose = min(near)[1], self._pose()
         hx, hy = math.cos(math.radians(pose[2])), math.sin(math.radians(pose[2]))   # robot heading
         dx, dy = cup[0] - node[0], cup[1] - node[1]
-        log(f"[petoi] cup set {dx * hx + dy * hy:+.0f} mm along (beyond the node = +), "
-            f"{-dx * hy + dy * hx:+.0f} mm sideways (left = +) of node {rc}")
+        along, sideways = dx * hx + dy * hy, -dx * hy + dy * hx
+        log(f"[petoi] cup set {along:+.0f} mm along (beyond the node = +), "
+            f"{sideways:+.0f} mm sideways (left = +) of node {rc}")
+        return along, sideways
+
+    BIAS_FILE = "calibration/place_bias.json"
+
+    def _bias(self):
+        try:
+            with open(config.path(self.BIAS_FILE)) as f:
+                return {k: tuple(v) for k, v in json.load(f).items()}
+        except (OSError, ValueError):
+            return {}
+
+    def _learn(self, key, off):
+        """Remember where the cup landed at this node from this side; the next put-down there aims that much
+        the other way. A cup beyond the node (+along) means: stand farther back; left (+sideways): aim right."""
+        g = self.pc.get("bias_gain", 0.7)
+        b = self._bias()
+        a0, s0 = b.get(key, (0.0, 0.0))
+        clamp = lambda v: max(-40.0, min(40.0, v))
+        b[key] = (round(clamp(a0 + g * off[0]), 1), round(clamp(s0 + g * off[1]), 1))
+        os.makedirs(os.path.dirname(config.path(self.BIAS_FILE)), exist_ok=True)
+        with open(config.path(self.BIAS_FILE), "w") as f:
+            json.dump(b, f, indent=1)
+        log(f"[petoi] learned for node {key}: {b[key][0]:+.0f} mm along, {b[key][1]:+.0f} mm sideways")
 
     def _home(self):
         if self.c.home_xy:
             home = tuple(self.c.home_xy)
 
             def route(pose, strict):
-                path = plan.route(pose[:2], home, self._circles(False, pose), self._rect(False),
+                path = plan.route(pose[:2], home, self._circles(False, pose), None,
                                   bounds=self.pc.get("floor_mm"))
                 return (path, home) if path else None
             if route(self._pose(), True):
@@ -470,7 +630,7 @@ class Petoi:
             raise Failed("the field is not calibrated")
         if not self.field.valid(rc):
             raise Failed(f"node {rc} does not exist")
-        if not self.field.reachable(rc):
+        if not self.field.reachable(rc) and not (self.pc.get("cross_field", True) and self.pc.get("inner_nodes")):
             raise Failed(f"node {rc} is an inner node: not reachable from outside the paper")
 
     def _need_source(self, src):

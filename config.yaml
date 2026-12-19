@@ -45,16 +45,25 @@ cups:
 petoi:
   marker: {id: 200, dictionary: DICT_ARUCO_ORIGINAL, height: 95}   # MEASURE marker height above the floor
   heading_offset_deg: 0    # MEASURE: marker "up" vs. claw direction (about 6 deg on BittleAB, sign unknown)
-  robot_radius_mm: 120     # MEASURE: marker centre -> farthest point of the robot with the arm tucked
-  carry_extra_mm: 20       # added to robot_radius_mm while a cup is in the claw (was 40: routes went far around)
+  # Robot size, measured from the camera 2026-12-19 (65 px per 100 mm at the floor), marker centre to:
+  half_width_mm: 70        # the outside of the legs, sideways (62 mm standing; the legs swing out a little while walking)
+  front_reach_mm: 150      # the claw tip, arm in the walking pose
+  carry_front_mm: 168      # the front of the cup in the claw (held 150 mm forward + cup radius)
+  rear_mm: 85              # the back legs, behind the marker centre
+  body_front_mm: 60        # where the body ends and the narrow arm begins, in front of the marker centre
+  claw_half_mm: 25         # half the width of the claw (it reaches over the line from the standing spot to the node)
+  cross_field: true        # the Petoi may walk over the paper, between the cups (false: only around the paper)
+  inner_nodes: true        # true: inner nodes like (2, 1) can be picked and placed too (approach from inside the field)
+  approach_dirs: 16        # directions tried around a node for the standing spot; the shortest free route wins
   body_radius_mm: 70       # blobs this close to the marker are the robot's own LEDs, not cups
   clearance_mm: 2          # gap kept to everything else; raise it to the measured sideways drift
   pick_reach_mm: 182       # marker centre -> cup centre where kpickF grips (2026-12-19: 178 touched the cup on the way in -> 182; lab 2026-12-18: 176 and 178 worked, 190 missed)
   place_reach_mm: 197      # marker -> node where the cup is set down, for a cup held held_fwd_mm forward. Lab 2026-12-19 pick+place (1,0): held 148 mm, stood 215 mm -> cup 18 mm short, so 197. Next correction: add the logged 'along'
   reach_tol_mm: 6
-  place_heading_tol_deg: 2.5   # put-down only: 2.5 deg is +-9 mm sideways at the node (4 deg gave up to 19 mm); a 0.5 s spin turns about 5 deg
+  place_heading_tol_deg: 3.0   # put-down only: 2.5 deg is +-9 mm sideways at the node (4 deg gave up to 19 mm); a 0.5 s spin turns about 5 deg
   heading_tol_deg: 4       # at 215 mm, 4 deg is +-15 mm sideways (6 deg was +-22)
   held_fwd_mm: 148        # forward distance marker -> cup in the claw when 'place_reach_mm' puts the cup on the node. Read 'held cup:' in the log; null = only log it
+  bias_gain: 0.7           # after each put-down this share of the measured miss is added to the correction for that node and side (calibration/place_bias.json; delete the file to start again)
   held_side_mm: 9          # lab 2026-12-19: held +5 mm left, cup landed 21 mm right (all real runs land 1-33 mm right): 5 + 21 ~ 20; then 20 gave +11 mm left -> 9. Next correction: subtract the logged 'sideways'
   floor_mm: [-1000, -1000, 300, 1000]   # [x0, y0, x1, y1] in field mm: the Petoi never goes outside (lab 2026-12-19: the floor ends at a glass edge only ~5 cm beyond the paper on the +x side, and the body needs room); null = no limit
   other_min_px: 28         # a marker is another robot only if it is this big in the picture (robots ~36 px; the other team's paper markers 21 px were taken for robots and blocked routes)
@@ -128,6 +137,9 @@ control:
   slow_near_robot_mm: 350  # ... and also this close to another robot
   slow_burst_s: 0.8
   other_max_age_s: 5       # another robot counts as an obstacle this long after it was last seen
+  guard_ahead_mm: 80       # footprint guard: the next forward/back piece checked against every cup (camera rate)
+  guard_turn_deg: 20       # ... and the next turn
+  stall_s: 2.5             # a gait that has not moved the robot for this long is sent again
   replan_s: 1.0            # live planning: the route is planned again from the real position this often
   noroute_s: 3             # no route at all for this long while walking: stop and fail
   orbit_s: 4               # no progress towards a waypoint for this long, and within 1.7x its tolerance: take it as reached

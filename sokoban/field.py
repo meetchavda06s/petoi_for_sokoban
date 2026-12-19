@@ -58,6 +58,10 @@ class Field:
         """Paper rectangle (x0, y0, x1, y1) grown by margin on every side."""
         return (-margin, -margin, self.w + margin, self.h + margin)
 
+    def spot_xy(self, node, direction, reach, extra=0.0):
+        d = reach + extra
+        return (node[0] + direction[0] * d, node[1] + direction[1] * d)
+
     def spot(self, rc, normal, reach, extra=0.0):
         """Marker position that is `reach` (+ extra) from the node, straight out along `normal`."""
         x, y = self.xy(rc)

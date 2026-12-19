@@ -59,7 +59,7 @@ class Ui:
         if self.src is None:
             if self.petoi._cup_at(nodes[rc], self.cfg.cups.snap_mm) is None:
                 self.msg = f"no cup on node {rc}"
-            elif not self.field.reachable(rc):
+            elif not self.field.reachable(rc) and not (self.cfg.petoi.get("cross_field", True) and self.cfg.petoi.get("inner_nodes")):
                 self.msg = f"node {rc} is inner: the Petoi stays outside the paper"
             else:
                 self.src, self.msg = rc, f"pick {rc}: now click the target node"
@@ -105,8 +105,11 @@ class Ui:
             col = YELLOW if rc == self.src else (GREEN if has else WHITE)
             cv2.circle(img, (int(u), int(v)), 10, col, -1 if has else 2, cv2.LINE_AA)
             label(img, f"{rc[0]},{rc[1]}", (int(u) + 12, int(v) - 10), ts * 0.7, col)
+        R = cc.radius + self.cfg.petoi.clearance_mm              # the obstacle: cup + clearance (2 mm), nothing more
         for x, y, u, v in cups:
-            cv2.circle(img, (int(u), int(v)), 22, GREEN, 2, cv2.LINE_AA)
+            ring = cal.to_image([(x + R * math.cos(a), y + R * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 24)],
+                                cc.height).astype(np.int32)
+            cv2.polylines(img, [ring], True, GREEN, 2, cv2.LINE_AA)
         if self.dst is not None:                    # target: blue ring and cross exactly on the node
             u, v = map(int, cal.to_image([f.xy(self.dst)], 0.0)[0])
             cv2.circle(img, (u, v), 26, BLUE, 3, cv2.LINE_AA)
@@ -120,6 +123,11 @@ class Ui:
             tip = (pose[0] + 120 * math.cos(pose[2]), pose[1] + 120 * math.sin(pose[2]))
             p1 = cal.to_image([tip], ph)[0]
             cv2.arrowedLine(img, tuple(map(int, p0)), tuple(map(int, p1)), RED, 3, cv2.LINE_AA, tipLength=0.25)
+            ch, sh = math.cos(pose[2]), math.sin(pose[2])               # the outline the footprint guard checks
+            for x0, x1, y0, y1 in self.petoi._footprint(self.petoi._carrying):
+                box = [(pose[0] + bx * ch - by * sh, pose[1] + bx * sh + by * ch)
+                       for bx, by in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
+                cv2.polylines(img, [cal.to_image(box, 0.0).astype(np.int32)], True, (0, 140, 255), 2, cv2.LINE_AA)
         pts = list(self.petoi.path)
         if pose and pts:
             uv = cal.to_image([pose[:2]] + pts, 0.0).astype(np.int32)

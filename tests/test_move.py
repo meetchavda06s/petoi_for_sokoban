@@ -2,6 +2,7 @@
 import copy
 import math
 import os
+import tempfile
 import sys
 import threading
 import time
@@ -107,7 +108,9 @@ def make(start, mirrored=False):
     cfg.petoi["floor_mm"] = None             # the lab limit (glass edge) does not apply to the simulation
     field = Field(cfg.field)
     sim = Sim(cfg, field, start, mirrored)
-    return sim, Petoi(cfg, field, sim, sim)
+    petoi = Petoi(cfg, field, sim, sim)
+    petoi.BIAS_FILE = os.path.join(tempfile.mkdtemp(), "place_bias.json")   # never the lab's learned file
+    return sim, petoi
 
 
 def test_move_cup_from_one_border_node_to_another():
@@ -128,5 +131,7 @@ def test_mirrored_camera_frame_still_turns_the_right_way():
 
 def test_inner_node_and_missing_cup_are_refused():
     sim, petoi = make((150.0, -450.0, math.radians(90)))
+    petoi.pc["inner_nodes"] = False
     assert petoi.move_cup((2, 1), (0, 0))["reason"].startswith("node (2, 1) is an inner node")
+    petoi.pc["inner_nodes"] = True
     assert petoi.move_cup((3, 0), (0, 0))["reason"] == "cup not at node (3, 0)"
