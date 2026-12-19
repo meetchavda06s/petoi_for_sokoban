@@ -1,310 +1,155 @@
 # =====================================================================
-#  Ostfalia Sokoban - ONE config file for everything.
-#  All distances in millimetres, angles in degrees, times in seconds.
-#  Change values here, never in the code.
-#  Lines marked  # MEASURE  should be measured in the lab.
+#  BittleAB Sokoban - the ONE config file. Millimetres, degrees, seconds.
+#  "MEASURE" = a number you must check in the lab (see README.md, lab checklist).
 # =====================================================================
 
-# ---------------- Camera -------------------------------------------
 camera:
-  index: 0                 # lab ceiling camera (Anker C200, USB). iPhone/DroidCam: "http://10.10.211.112:4747/video". python run.py check lists cameras
-  backend: auto            # auto | dshow (Windows) | msmf | v4l2 | any
-  width: 1920
-  height: 1080
+  index: auto              # auto = the camera that delivers width x height (Windows renumbers cameras); or a number
+  backend: auto            # auto | dshow | msmf | v4l2 | any
+  width: 2560              # Anker C200 maximum
+  height: 1440
   fps: 30
-  autofocus: false         # fixed focus keeps markers sharp
-  focus: 0                 # only used when autofocus is false and the camera supports it
-  auto_exposure: true      # set false + exposure if markers blur when the Petoi walks
-  exposure: -6             # camera specific; on Windows/DirectShow usually -4 .. -8
-  hfov_deg: 70             # horizontal field of view (iPhone 1x ~70; 0.5x ultra-wide ~100), used only if no intrinsics file exists
-  roi: [0, 0, 1920, 600]   # [x0, y0, x1, y1] px searched; the lab ceiling camera sees a glass reflection below y=600. iPhone: null
-  detect_zoom: 2           # enlarge the searched area before marker detection (small markers from a high camera)
-  intrinsics_file: calibration/intrinsics.json   # optional, made by: python tools/calibrate_camera.py
+  autofocus: true
+  auto_exposure: true
+  exposure: -6             # only used when auto_exposure is false
+  hfov_deg: 70             # used when calibration/intrinsics.json does not exist
+  detect_zoom: 2           # enlarge the picture before marker detection (small marker)
+  full_search_every: 15    # the Petoi marker is searched near its last place; whole picture every N frames
 
-# ---------------- Markers (interface contract layer 1) -------------
-markers:
-  dictionary: DICT_4X4_50
-  # Arena corner markers, marker CENTRE position in the arena frame.
-  # Origin = corner 0, x along the long side (towards corner 1), y towards corner 3.
-  corners:
-    0: [0, 0]
-    1: [1500, 0]
-    2: [1500, 1000]
-    3: [0, 1000]
-  corner_size: 80
-  # Objects: id, marker size, height of the marker above the floor, footprint radius.
-  petoi:     {id: 10, size: 50, height: 95}     # MEASURE height of the marker on the Petoi back
-  pocketbot: {id: 20, size: 50, height: 80, radius: 70}   # height + radius come from the Taiwanese team
-  cylinder:  {id: 30, size: 40, height: 100, radius: 30}  # cylinder to move, marker on its top face
-  target:    {id: 31, size: 40, height: 100, radius: 30}  # target cylinder, marker on its top face
-  # Rotate a marker's heading if it was stuck on at an angle (deg, added to the measured heading).
-  heading_offset: {10: 0, 20: 0, 30: 0, 31: 0}
-
-# ---------------- Lab set-up without printed markers (real camera only; --sim ignores it) ----
-# The field is chosen with the mouse, the cylinders are found by colour, and the Petoi keeps
-# the marker the lab already put on it. Set field.calibration: markers and objects.detect: markers
-# to go back to the printed markers 0-3, 30, 31.
+# ---------------- Field: the professor's A3 map, 5 rows x 4 columns of nodes ----------------
 field:
-  calibration: click       # click = click the 4 field corners at start-up | markers = corner markers 0-3
-  corners:                 # MEASURE: real positions (mm) of the 4 corners, in the order you click them
-    0: [0, 0]              #   0 = origin
-    1: [400, 0]            #   0 -> 1 = x axis (e.g. the long side of the board)
-    2: [400, 280]
-    3: [0, 280]
-  camera_height: null      # mm from floor to camera lens; null = estimate it. MEASURE if you can (tape or laser)
-  view_margin_mm: 80       # the robot marker stays this far inside the camera picture (planning, align, backing off)
-  work_margin: 300         # mm of floor around the field the Petoi may use; the camera only searches field + this
-  ask_on_start: true       # at start-up show the saved field: ENTER keep, C click new corners, K choose cylinders again
-  target_xy: null          # optional [x, y] in arena mm; otherwise click an empty floor spot for each run
+  size_mm: [297, 420]      # paper width (x, along a row) and length (y, along a column)
+  cols: 4
+  rows: 5
+  pitch_mm: 92.8           # distance between neighbouring nodes
+  first_node_mm: [9.3, 24.4]   # node (0,0) measured from the paper corner 0
+  camera_height: null      # mm from floor to the lens, null = estimate it
+  # Only the 14 border nodes are reachable: the Petoi stays outside the paper (inner nodes: ask Prof. Baltes).
+  # Calibration: click the centre of the black cross of the 4 outer nodes, in this order:
+  #   (0,0), (0,3), (4,3), (4,0)   (sharper than the paper corners; the paper size above only draws the keep-out zone)
 
-objects:
-  detect: colour           # colour = cylinders found by colour (you click which is which) | markers = markers 30/31
-  hsv_low: [95, 60, 120]   # blue lab cylinders (measured 2026-12-14: H 106-107, S 100-114, V 225-244)
+# ---------------- Cups (found by colour) ----------------
+cups:
+  hsv_low: [95, 60, 120]   # blue lab cups
   hsv_high: [125, 255, 255]
-  min_area_px: 40          # blob size limits in image pixels
+  min_area_px: 40
   max_area_px: 3000
-  gate_mm: 60              # an object follows the nearest blob within this distance
-  carry_gate_mm: 120       # ... while it is in the claw
-  near_robot_mm: 300       # a standing cylinder this close to the robot ...
-  near_gate_mm: 25         # ... only follows a blob within this distance (no hopping to another cylinder)
-  pickup_ignore_mm: 60     # blue blobs this close to the chosen cylinder are part of it (claw splits it), not obstacles
-  lost_rechoose_s: 2.0     # step mode: chosen cylinder unseen this long before the grip -> choose it again by number
-  height_frac: 0.85        # blob centre is taken at this fraction of the cylinder height
-  cylinder: {height: 50, radius: 15}   # MEASURE the blue cylinder (mm)
-  target:   {height: 50, radius: 15}   # MEASURE the target cylinder (mm)
+  height: 50               # MEASURE cup height (mm)
+  radius: 15               # MEASURE cup radius (mm)
+  height_frac: 0.85        # the blob centre is taken at this part of the cup height
+  work_margin_mm: 220      # cups are only looked for this far around the paper (no chairs, reflections, other fields)
+  snap_mm: 44              # a cup belongs to a node when it stands this close (half the pitch is 46: never two nodes)
+  place_tol_mm: 40         # a placed cup counts as "on the node" within this distance (ask Prof. Baltes)
 
-petoi_marker:              # use the marker already on the Petoi instead of printed marker 10
-  id: 200                  # marker on the robot next to our board on 18 Dec (BittleBC). Earlier: BittleAB = 50, Bittle87 = 150. Check the camera picture each day
-  dictionary: DICT_ARUCO_ORIGINAL
-  height: 95               # MEASURE: marker height above the floor (mm)
-  heading_offset: 0        # deg; on BittleAB the marker's "up" points towards the claw (checked in the camera: 6 deg apart). Check in teleop: W must move along the arrow
-
-# ---------------- Robot geometry -----------------------------------
+# ---------------- Petoi ----------------
 petoi:
-  radius: 130              # circle around the marker centre that contains the whole Petoi incl. arm  # MEASURE
-  # Gripping: where the Petoi marker centre must be relative to the cylinder when kpickF works.
-  grip_final_mm: 0         # no crawl towards the cylinder after aligning (a crawl step pushed it in run32; grip_final_drive_enabled is off)
-                           #   The standing claw reaches ~150 mm in front of the marker: turning closer than ~170 mm
-                           #   sweeps it into the cylinder (run20). 0 = align directly at grip_standoff
-  grip_final_tol: 8        # ... until the marker is within this of grip_standoff (measured by the camera)
-  grip_final_max_steps: 6
-  grip_final_drive_enabled: false # live run32: even a short final crawl knocked the cylinder over; stage stationary pickup instead
-  grip_final_pulse_max_s: 0.45 # short crawl pulses near the cylinder; run31's long pulse pushed it
-  grip_final_yaw_tol: 7    # heading tolerance in GRIP (last straight approach + check before kpickF); align stays at grip_angle_tol.
-                           #   run28: 6.2 deg noise caused a retry; run29: -4.8 deg at the 5 deg edge blocked the straight-in step
-  grip_standoff: 178       # marker centre -> cylinder centre where the robot waits before kpickF. Contact starts at ~165 mm (pushed at 160 run20, 164 run32); kpickF gripped from 176 (run40) and 178 (run39)
-  place_standoff: 139      # fallback marker centre -> cylinder centre at the floor release (used only if the held distance was not measured)
-  place_standoff_measured: true   # use the measured marker -> held-cylinder distance instead: it was 92-164 mm in runs 39/40, the fixed 139 left the cylinder 27-48 mm off the target
-  place_offset_min_mm: 80  # ignore a measured hold distance outside this range (bad measurement)
-  place_offset_max_mm: 200
-  approach_extra: 120      # A* goal is this much further back; Align covers the last part in small steps
-  grip_pos_tol: 6          # mm: waits 172-184 mm from the cylinder -> at least ~7 mm between claw and cylinder
-  body_radius_mm: 70       # robot body without the arm, from the marker centre (placeholder: measure). A cup closer than this + 25 mm stops a pick/put-down
-  claw_half_width_mm: 45   # half the open claw width (placeholder: measure tip to tip / 2). Cups inside this corridor ahead of the claw stop a pick/put-down
-  grip_angle_tol: 5        # deg, heading accuracy needed before gripping (10 deg = claw 2.6 cm to the side at 15 cm: all 4 grips missed in run6)
-  carry_extra_radius: 40   # added to petoi.radius while the cylinder is in the claw
+  marker: {id: 200, dictionary: DICT_ARUCO_ORIGINAL, height: 95}   # MEASURE marker height above the floor
+  heading_offset_deg: 0    # MEASURE: marker "up" vs. claw direction (about 6 deg on BittleAB, sign unknown)
+  robot_radius_mm: 120     # MEASURE: marker centre -> farthest point of the robot with the arm tucked
+  carry_extra_mm: 20       # added to robot_radius_mm while a cup is in the claw (was 40: routes went far around)
+  body_radius_mm: 70       # blobs this close to the marker are the robot's own LEDs, not cups
+  clearance_mm: 2          # gap kept to everything else; raise it to the measured sideways drift
+  pick_reach_mm: 182       # marker centre -> cup centre where kpickF grips (2026-12-19: 178 touched the cup on the way in -> 182; lab 2026-12-18: 176 and 178 worked, 190 missed)
+  place_reach_mm: 197      # marker -> node where the cup is set down, for a cup held held_fwd_mm forward. Lab 2026-12-19 pick+place (1,0): held 148 mm, stood 215 mm -> cup 18 mm short, so 197. Next correction: add the logged 'along'
+  reach_tol_mm: 6
+  place_heading_tol_deg: 2.5   # put-down only: 2.5 deg is +-9 mm sideways at the node (4 deg gave up to 19 mm); a 0.5 s spin turns about 5 deg
+  heading_tol_deg: 4       # at 215 mm, 4 deg is +-15 mm sideways (6 deg was +-22)
+  held_fwd_mm: 148        # forward distance marker -> cup in the claw when 'place_reach_mm' puts the cup on the node. Read 'held cup:' in the log; null = only log it
+  held_side_mm: 9          # lab 2026-12-19: held +5 mm left, cup landed 21 mm right (all real runs land 1-33 mm right): 5 + 21 ~ 20; then 20 gave +11 mm left -> 9. Next correction: subtract the logged 'sideways'
+  floor_mm: [-1000, -1000, 300, 1000]   # [x0, y0, x1, y1] in field mm: the Petoi never goes outside (lab 2026-12-19: the floor ends at a glass edge only ~5 cm beyond the paper on the +x side, and the body needs room); null = no limit
+  other_min_px: 28         # a marker is another robot only if it is this big in the picture (robots ~36 px; the other team's paper markers 21 px were taken for robots and blocked routes)
+  other_robot_mm: 150      # another robot's marker -> its farthest point (the other team's Petoi); kept out like a cup
+  slow_zone_mm: 100         # the last part before the grasp is walked in short bursts
 
-# ---------------- Petoi serial link --------------------------------
 serial:
-  port: COM10              # BittleBC (Bluetooth address 048308ED4086; was COM14 / name Bittle87 earlier). BittleAB was COM9. Ports change when re-pairing: python run.py check
-  backward_verified: true  # empty-arena test 2026-12-17: kbk 1 s = 95 mm backward, 18 mm sideways, +14 deg turn (camera-measured)
+  port: COM10              # python run.py --check lists the ports
   baud: 115200
-  terminator: "\n"
-  min_interval: 0.15       # never send two commands faster than this
-  startup_wait: 3.0        # board resets when the port opens; wait before sending
-  echo: true               # print what the robot answers
+  startup_wait: 3.0
+  min_interval: 0.1        # smallest gap between two different commands
+  echo_wait: 1.5           # wait this long for the board's token echo after a skill, then go on
+  gyro_off: false          # true = send "G" once at start. G TOGGLES: use it only if the board starts with the gyro on
 
-# OpenCat skill tokens. Change here if your firmware uses other names.
+# OpenCat tokens. Arm gaits (...Arm...) are for the arm firmware; if one does nothing, use the plain name.
 commands:
-  stop: kbalance           # stand still
-  rest: krest              # sent on exit
-  forward: kwkF            # normal walk
-  slow_forward: kcrF       # crawl, used near the goal
-  backward: kbk            # verified backward 2026-12-17 (see serial.backward_verified)
-  turn_left: kvtL          # stepping turn left; alternatives: kwkL, kcrL
-  turn_right: kvtR
-  pick: kpickF             # firmware pick: bends the front and reaches forward; gripped first try from 160 mm (run4, run6).
-                           #   "@slowpick" = own slow pick (see slow_pick); it missed / knocked the cylinder over in run19
-  place: "@floorput"       # level-body release; see floor_place
-  pick_duration: 6.0       # kpickF ~6 s (@slowpick ~6-8 s; the task also waits until a joint sequence is done)
-  place_duration: 5.0      # minimum wait; the task also waits for the joint sequence to finish
+  stop: kbalance
+  rest: krest
+  forward: kwkArmF
+  left: kwkArmL
+  right: kwkArmR
+  back: kbkArmF
+  back_free: kbk           # back away after a put-down: legs only, so the open claw stays open (kbkArmF closes it again)
+  spin_left: kvtL          # turn in place (the arm gaits kwkArmL/R walk an arc: 160 mm forward per turn, measured 2026-12-19)
+  spin_right: kvtR
+  creep: kcrF              # slow crawl for the last 50 mm before the grasp
+  pick: kpickF
+  place: kputF
+  carry_pose: ""           # MEASURE: tucked arm, e.g. "i 0 0 1 0 2 0"; sent before walking. empty = not sent
+  free_arm: i              # bare "i" releases a held arm pose before a pick or put
+  pick_wait_s: 6.0
+  place_wait_s: 6.0
 
-floor_place:
-  release_angle: -30      # claw lift (joint 1), Petoi standing level: cylinder base just touches the floor (measured 2026-12-17, tools/arm_test.py)
-  clear_angle: 50          # raise the open claw before checking the placed cylinder
-  claw_open: 60
-  lower_s: 2.5
-  open_s: 1.5
-  lift_s: 2.0
-  settle_s: 0.6
-  release_check_s: 0.4     # floor footprint must be upright and still before opening the claw
-  release_timeout_s: 5.0
-
-# Legacy bench sequence ("@slowput"). Joints of the Bittle X+Arm (names from the Petoi
-# Desktop App): 0 claw pan, 1 claw lift (negative = down), 2 claw open (positive = open), 8-15 legs.
-# Measured on BittleAB 2026-12-17: with the body lowered, claw lift 0 is just above the floor and the
-# claw lets go of the cylinder at 60.
-slow_place:
-  same_as_pick: true       # put down = reverse of the pick: same crouch and arm angle as slow_pick (ignores the 4 lines below)
-  low_mode: crouch         # front = bend the front down (towards the "buttUp" posture) | crouch = all four legs evenly
-  front_fraction: 1.0      # front: 1 = full buttUp legs, 0.5 = half way. Find it with tools/arm_test.py: low 0.5
-  crouch_fraction: 0.0     # chosen 2026-12-17 (tested with tools/arm_test.py). crouch: how far from standing (0) towards lying down (1). Find it with tools/arm_test.py: crouch 0.4
-  low_legs: null           # or exact leg angles {8: .., 15: ..}; overrides the two fractions
-  claw_open: 60
-  arm_up: 50               # after releasing, lift the open claw this high (still crouched) so it clears the cylinder
-  stand_before_backoff: false   # legacy: whether to return the legs to a standing pose at the end of the macro
-  lower_s: 2.5             # seconds for each part of the motion
-  open_s: 1.5
-  lift_s: 2.0
-  stand_s: 2.0
-  reset_s: 1.0
-  settle_s: 0.6
-  default_pose: [0, 0, 0, 0, 0, 0, 0, 0, 15, 15, 20, 20, 56, 56, 50, 50]   # standing, if the board does not answer 'j'
-
-# Slow pick (commands.pick: "@slowpick"): after the user's OK the robot crouches and grips slowly.
-slow_pick:
-  low_mode: front          # front = bend the front down so the claw reaches down AND forward (robot stays at a
-                           #   safe distance) | crouch = all four legs evenly (crouch_fraction)
-  front_fraction: 1.0      # 1 = full front bend ("low" in tools/arm_test.py; claw lift 0 is then just above the floor)
-  crouch_fraction: 0.2     # only for low_mode: crouch
-  arm: 0                   # claw lift while gripping. Check with tools/arm_test.py at 160 mm from a cylinder:
-                           #   2 60, low 1, 1 0  -> the open claw must be around the cylinder
-  claw_open: 60
-  claw_closed: 0           # claw angle that holds the cylinder (kpickF also ends at 0)
-  arm_carry: 0             # claw lift while carrying
-  open_s: 1.0
-  close_s: 1.5
-  lift_s: 1.0
-
-# ---------------- Control ------------------------------------------
-control:
-  rate_hz: 10              # see-model-plan-act loop rate
-  turn_threshold_deg: 30   # heading error above this -> turn on the spot
-  slow_radius: 150         # use slow gait within this distance of the final goal
-  waypoint_tol: 50         # waypoint reached within this distance
-  goal_tol: 40             # end of A* path reached
-  pulse_time: 0.35         # (old fixed align step, no longer used by Align)
-  pulse_settle: 0.35       # Align: wait after a step before measuring again (s)
-  # Align steps are sized from the error, using speeds measured on the lab Bittle (run6, 2026-12-14):
-  # a 0.4 s crawl pulse moved only ~6 mm (the gait barely starts), 1.06 s moved 63 mm;
-  # a 0.25-0.4 s turn pulse turned 5-12 deg; kbk 1.1 s moved ~120 mm.
-  align_fwd_speed: 80      # mm/s once the crawl is going
-  align_fwd_startup: 0.35  # s before the crawl moves the robot
-  align_back_speed: 110
-  align_back_startup: 0.3
-  align_turn_rate: 30      # deg/s
-  align_turn_startup: 0.1
-  pulse_min: 0.2
-  pulse_max: 1.5
-  align_continuous_mm: 50  # further than this: crawl without stopping, camera watching
-  align_continuous_deg: 25 # more heading error than this: turn without stopping ...
-  align_continuous_turn_max_s: 1.2   # ... but at most this long before stopping to measure (the turn gait circles)
-  approach_skip_mm: 60     # closer than stand-off + approach_extra + this: align directly, no path (run22 detour)
-  room_backoff_s: 0.6      # when a cylinder blocks a turn/step: back off this long (~5 cm) to make room, then retry
-  path_turn_steps: true    # on the path, turn in measured steps (stop, look) instead of one long turn
-  path_turn_max_s: 1.2
-  return_to_base: true     # after the grip and after placing, drive back to the start position (base) around all cylinders
-  approach_walk: true      # walk normally (kwkF) along the path to the cylinder / target
-  align_walk: false        # false = the small align steps near an object crawl (kcrF): walk steps overshoot several cm
-  align_walk_speed: 110    # mm/s of kwkF once going (first guess; the align step length adapts itself)
-  align_walk_startup: 0.35
-  carry_crawl: false       # false = walk normally (kwkF) while carrying; true = crawl (kcrF)
-  place_still_time: 1.5    # s standing still before the put skill, so the cylinder stops swinging
-  grip_check_time: 1.2     # after picking, walk back this long and check the cylinder follows (s)
-  grip_check: true         # false = trust the pick skill
-  grip_follow_ratio: 0.65  # gripped if the cylinder followed this part of the back-off AND stayed near the robot (run35 gripped at 0.72, run11 missed at 0.61)
-  invert_turn: false       # set true if turn_left actually turns the robot clockwise when seen from the camera
-
-# ---------------- Planning -----------------------------------------
-planner:
-  grid_mm: 10              # A* cell size
-  margin: 20               # extra clearance around every obstacle
-  plan_extra_clearance: 30 # planning uses this much more clearance than the blocked-path check (fewer replans)
-  link_goal_blocks: true   # if the Pocketbot announces a goal over the link, block the line to it too
-  wall_margin: 0           # arena edge = line through corner marker centres, robot keeps petoi.radius + this inside
-  approach_directions: 12  # candidate stand-off directions around a cylinder
-  smoothing_min_spacing: 100
-  pocketbot_margin: 50
-  pocketbot_predict_s: 1.0 # stretch Pocketbot zone along its velocity by this many seconds
-
-# ---------------- Replanning, safety, timeouts ---------------------
-safety:
-  camera_stale_s: 0.5      # stop if the live capture delivers no new frame for this long
-  cylinder_sweep_mm: 150   # MEASURE maximum horizontal reach from Petoi marker during a turn
-  cylinder_lookahead_mm: 35 # guard for gait travel before the next vision update and stop
-  cylinder_clearance_mm: 10
-  manip_clearance_mm: 10   # extra gap to cups beside the claw corridor / body during a pick or put-down
-  locate_shape_wait_s: 1.0 # LOCATE waits this long for a round top view of the cylinder, then goes anyway
-  pocketbot_stop_dist: 250 # Petoi centre to Pocketbot centre; closer -> safety stop
-  petoi_lost_s: 1.0        # Petoi marker unseen longer -> safety stop
-  drift_replan: 60         # off path more than this -> replan
-  object_moved_replan: 30  # cylinder/target moved more than this -> new stand-off + replan
-  pick_object_motion_mm: 12 # abort the final pickup if the cylinder shifts; run31 pushed it before kpickF
-  pick_object_max_age_s: 0.4 # never start kpickF from an old saved cylinder position
-  track_hold_s: 1.0        # keep predicting a hidden marker this long
-  max_retries: 3
-  task_timeout_s: 300
-  state_timeouts:          # seconds per state
-    LOCATE: 20
-    APPROACH: 90
-    ALIGN: 45
-    GRIP: 25
-    CARRY: 90
-    ALIGN_TARGET: 45
-    PLACE: 30
-    CHECK: 10
-    HOME: 120                # back to the base with the cylinder
-    RETURN: 120              # back to the base after placing
-
-# ---------------- Success check ------------------------------------
-success:
-  position_tol: 30         # mm, held/placed cylinder to the clicked floor target (release gate + final check). Was 20: runs 39/40 refused at 27/48 mm
-  hold_s: 1.0              # all checks must hold this long
-  max_speed_mm_s: 12       # cylinder must stay put after the claw has cleared it
-  min_roundness: 0.72      # shortest/longest footprint axis, measured in the arena plane
-  min_size_ratio: 0.65     # compare with the cylinder's standing footprint before pickup
-  max_size_ratio: 1.45
-
-# ---------------- Pocketbot link (interface contract layer 2, optional) ------
-link:
+# Slow put-down = the firmware pick kpickF played backwards (its frames are in sokoban/robot.py, PICK_F).
+# false: the firmware skill commands.place (kputF), which is fast.
+slow_put:
   enabled: true
-  send_to: ["255.255.255.255"]  # IPs of the Taiwanese laptop(s); broadcast works on most lab networks
-  send_port: 5005
-  listen_port: 5006
-  rate_hz: 10
-  timeout_s: 1.0           # no Pocketbot message for this long -> vision only
-  version: 1
+  mode: skill              # skill = the reversed frames go to the firmware as one skill: smooth, like kpickF.
+                           #   steps = our own small joint commands (vibrates; only if the board refuses the skill)
+  bow_speed: 4             # firmware speed per frame (kpickF uses 4 for its bow): smaller = slower
+  open_speed: 2
+  lift_arm: 30             # after the release, still bowed: raise the open claw to this arm angle first (75 = at the floor, -10 = up)
+  lift_speed: 2            # slowly
+  rise_speed: 3
+  stand_speed: 6
+  release_pause: 10        # firmware delay after the claw opened, before the arm rises
+  skill_wait_s: 9.0        # how long the program waits for the skill to finish before it walks back
+  # mode: steps only:
+  bow_s: 3.0               # carrying pose -> deep bow, cup upright on the floor (claw still shut)
+  open_s: 2.0              # claw opens slowly
+  rise_s: 2.5              # arm rises, body leans back: the open claw comes off the cup
+  stand_s: 2.0             # standing, arm up, claw open
+  settle_s: 0.4
+  step_s: 0.15
+  arm_release_s: 1.5       # wait after the bare 'i' + kbalance before the next kpickF
+  retreat_mm: 180          # after the put-down walk back (kbk, nothing else sent) until the robot is this much farther from the cup than the claw reach; only then kbalance folds the arm
+  shut_s: 1.0              # after the walk back the claw shuts this slowly; the arm stays up (no swing to the front)
+  blind_retreat_s: 2.8     # run.py --put (no camera): walk back this long (about 110 mm, measured 2026-12-19), then kbalance
+  retreat_s: 5.0           # time limit for that walk
 
-# ---------------- Logging & display --------------------------------
-logging:
-  folder: logs
-  save_raw_video: true     # needed for --replay
-  save_overlay_video: true
-  video_fps: 10
+# ---------------- Motion ----------------
+control:
+  rate_hz: 15
+  swap_turn: false         # true if "left" turns the robot clockwise on the screen (run.py --measure tells you)
+  spin_above_deg: 25       # heading error above this: turn on the spot (kvtL/R) before walking; the arc gaits circle (about 50 cm radius)
+  turn_on_deg: 12          # while walking: turn when the heading error is larger than this ...
+  turn_off_deg: 5          # ... until it is smaller than this
+  spin_off_deg: 20         # a spin on the spot stops at this heading error (it overshoots by the lag); arcs finish the job
+  waypoint_tol_mm: 40      # corner of the route reached (the route keeps a margin of the robot radius, so cutting 4 cm is safe)
+  slow_radius_mm: 250      # this close to the goal the robot walks in short steps and looks after each (no overshoot)
+  slow_near_robot_mm: 350  # ... and also this close to another robot
+  slow_burst_s: 0.8
+  other_max_age_s: 5       # another robot counts as an obstacle this long after it was last seen
+  replan_s: 1.0            # live planning: the route is planned again from the real position this often
+  noroute_s: 3             # no route at all for this long while walking: stop and fail
+  orbit_s: 4               # no progress towards a waypoint for this long, and within 1.7x its tolerance: take it as reached
+  waypoint_last_tol_mm: 50 # the point before the final approach: the final approach does the precise part
+  pose_max_age_s: 0.6      # marker unseen longer than this -> stop and wait
+  lost_fail_s: 8           # ... and give up after this
+  walk_mm_s: 150           # measured 2026-12-19: kwkArmF 229 mm in 1.5 s (the program learns the real value)
+  turn_deg_s: 20           # spin gait (kvtL/R), lab 2026-12-14
+  creep_mm_s: 60           # MEASURE (--measure)
+  creep_zone_mm: 50        # closer than this to the grasp position the approach uses the creep gait
+  burst_min_s: 0.3
+  gait_lag_s: 0.35         # a walking gait needs this long to get going: a burst of t s moves the robot (t - lag) * speed. Without it the speed was learned too low from short bursts and the robot overshot 11 cm (lab 2026-12-19)
+  spin_min_s: 0.5          # a turn burst shorter than this barely starts to turn
+  creep_min_s: 0.4
+  burst_max_s: 1.5
+  settle_s: 0.4            # stand still this long before looking again after a burst
+  max_steps: 45            # bursts allowed in one final approach
+  backoff_s: 1.2           # walk backwards this long after a pick or put
+  pick_tries: 2
+  move_timeout_s: 300
+  home_xy: null            # optional [x, y] in mm where the Petoi parks after a move
+
 display:
-  window_scale: 0.6        # live window size relative to the camera image
-  show_map: true           # top-down map panel next to the camera view
-  dim_outside: true        # darken everything outside the calibrated work area
-
-# ---------------- Simulation (python run.py --sim) -----------------
-sim:
-  speed: 1.0               # 2.0 = run twice as fast
-  petoi_start: [250, 250, 0]        # x, y, heading(deg)
-  cylinder: [900, 650]
-  target: [1250, 300]
-  obstacle_cylinder: null  # optional separate cylinder [x, y] for clearance tests
-  pocketbot_mode: crossing          # none | parked | crossing
-  pocketbot_parked: [650, 450]
-  pocketbot_path: [[700, 900], [700, 100]]   # crossing mode drives back and forth
-  pocketbot_speed: 80
-  walk_speed: 70           # mm/s, kwkF
-  slow_speed: 80           # mm/s, kcrF (measured on the lab Bittle 2026-12-14)
-  back_speed: 110          # measured 2026-12-14
-  turn_rate: 30            # deg/s, kvtL / kvtR (measured 2026-12-14)
-  noise_pos: 1.5           # mm per step random walk
-  drift_deg_s: 2.0         # constant curve while walking (real gaits are not straight)
-  pick_reach: 35           # pick/put succeeds if the claw lands within this of the cylinder / target
-  pocketbot_polite: true   # simulated Pocketbot waits instead of driving into the Petoi
-  camera_height: 2000
-  camera_tilt_deg: 8
-  image_noise: 4
+  window_scale: 0.5
+  text_scale: 0.7

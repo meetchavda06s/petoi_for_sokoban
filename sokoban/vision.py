@@ -36,7 +36,8 @@ class Detection:
 
 
 class MarkerDetector:
-    def __init__(self, dictionary="DICT_4X4_50", roi=None, extra=None, zoom=1.0):
+    def __init__(self, dictionary="DICT_4X4_50", roi=None, extra=None, zoom=1.0, wanted=None, track=None,
+                 full_every=15):
         """dictionary: used for every marker id.
         roi = [x0, y0, x1, y1] in image pixels: only this part of the image is searched
               (hides reflections or clutter that a fixed camera cannot avoid).
@@ -67,6 +68,22 @@ class MarkerDetector:
             self.extra_ids |= ids
             self.families.append((self._make(cv2.aruco.getPredefinedDictionary(getattr(cv2.aruco, name)),
                                               name), ids))
+        # wanted = ids the program uses: a family that can give none of them is not searched (lab: only the
+        # Petoi marker is printed; the 4x4 search found nothing in every run but cost 40 % of the frame time)
+        if wanted is not None:
+            wanted = {int(i) for i in wanted}
+            self.families = [f for f in self.families if self._family_ids(f, wanted)]
+        # track = ids searched in a small window around their last position (run 20: 111 -> ~20 ms a frame);
+        # a full search runs when one is missing and every full_every frames
+        self.track_ids = {int(i) for i in (track or [])}
+        self.full_every = max(1, int(full_every))
+        self.last = {}          # id -> (centre px, size px, frame number)
+        self.n = 0
+        self._crop = None       # cached (shape, roi, focus id) -> (x0, y0, x1, y1, mask crop or None)
+
+    def _family_ids(self, fam, ids):
+        only = fam[1]
+        return {i for i in ids if (i in only if only is not None else i not in self.extra_ids)}
 
     def _make(self, d, name=None):
         if hasattr(cv2.aruco, "ArucoDetector"):
@@ -75,6 +92,7 @@ class MarkerDetector:
 
     def set_focus(self, mask):
         self.focus = mask
+        self._crop = None
 
     def mask(self, shape):
         """Search mask (uint8, 255 = searched) for an image of this shape, or None for all."""
@@ -88,26 +106,40 @@ class MarkerDetector:
             m &= r
         return m
 
-    def detect(self, frame):
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
-        m = self.mask(gray.shape)
-        ox = oy = 0
-        if m is not None and m.shape == gray.shape:
-            gray = cv2.bitwise_and(gray, m)
+    def _search_area(self, shape):
+        """(x0, y0, x1, y1, mask crop or None) of the searched part of an image of this shape; cached, because
+        np.nonzero over a full-frame mask every frame cost ~13 ms."""
+        key = (shape[:2], tuple(self.roi) if self.roi else None, id(self.focus))
+        if self._crop is not None and self._crop[0] == key:
+            return self._crop[1]
+        m = self.mask(shape)
+        if m is None or m.shape != tuple(shape[:2]):
+            area = (0, 0, shape[1], shape[0], None)
+        else:
             ys, xs = np.nonzero(m)
             if len(xs) == 0:
-                return []
-            ox, oy = int(xs.min()), int(ys.min())
-            gray = gray[oy:int(ys.max()) + 1, ox:int(xs.max()) + 1]
+                area = None
+            else:
+                x0, y0, x1, y1 = int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1
+                crop = m[y0:y1, x0:x1]
+                area = (x0, y0, x1, y1, None if crop.all() else crop.copy())
+        self._crop = (key, area)
+        return area
+
+    def _find(self, gray, area, families):
+        x0, y0, x1, y1, m = area
+        g = gray[y0:y1, x0:x1]
+        if m is not None:
+            g = cv2.bitwise_and(g, m)
         z = self.zoom
         if z > 1.0:
-            gray = cv2.resize(gray, None, fx=z, fy=z, interpolation=cv2.INTER_CUBIC)
+            g = cv2.resize(g, None, fx=z, fy=z, interpolation=cv2.INTER_CUBIC)
         out = []
-        for (kind, det), only in self.families:
+        for ((kind, det), only) in families:
             if kind == "new":
-                corners, ids, _ = det.detectMarkers(gray)
+                corners, ids, _ = det.detectMarkers(g)
             else:  # OpenCV < 4.7
-                corners, ids, _ = cv2.aruco.detectMarkers(gray, det, parameters=self.params)
+                corners, ids, _ = cv2.aruco.detectMarkers(g, det, parameters=self.params)
             if ids is None:
                 continue
             for c, i in zip(corners, ids.flatten()):
@@ -116,8 +148,48 @@ class MarkerDetector:
                     continue
                 if only is not None and i not in only:
                     continue
-                pts = c.reshape(4, 2).astype(np.float64) / z + (ox, oy)
-                out.append(Detection(i, pts))
+                out.append(Detection(i, c.reshape(4, 2).astype(np.float64) / z + (x0, y0)))
+        return out
+
+    def _window(self, area):
+        """Search area shrunk to boxes around the last seen tracked markers (None if one is not recent)."""
+        boxes = []
+        for i in self.track_ids:
+            last = self.last.get(i)
+            if last is None or self.n - last[2] > 2:
+                return None
+            (cx, cy), size = last[0], last[1]
+            half = max(100.0, 3.0 * size)
+            boxes.append((cx - half, cy - half, cx + half, cy + half))
+        x0, y0, x1, y1, m = area
+        bx0 = max(x0, int(min(b[0] for b in boxes)))
+        by0 = max(y0, int(min(b[1] for b in boxes)))
+        bx1 = min(x1, int(max(b[2] for b in boxes)))
+        by1 = min(y1, int(max(b[3] for b in boxes)))
+        if bx1 - bx0 < 16 or by1 - by0 < 16:
+            return None
+        sub = None if m is None else m[by0 - y0:by1 - y0, bx0 - x0:bx1 - x0]
+        return (bx0, by0, bx1, by1, sub)
+
+    def detect(self, frame):
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if frame.ndim == 3 else frame
+        area = self._search_area(gray.shape)
+        if area is None:
+            return []
+        self.n += 1
+        out = None
+        if self.track_ids and self.n % self.full_every:
+            win = self._window(area)
+            if win is not None:
+                fams = [f for f in self.families if self._family_ids(f, self.track_ids)]
+                out = self._find(gray, win, fams)
+                if not all(any(d.id == i for d in out) for i in self.track_ids):
+                    out = None        # lost in the window: search everything this frame
+        if out is None:
+            out = self._find(gray, area, self.families)
+        for d in out:
+            if d.id in self.track_ids:
+                self.last[d.id] = (tuple(d.centre), d.size_px, self.n)
         return out
 
 
@@ -253,44 +325,6 @@ class Calibration:
         th = math.atan2(top[1] - centre[1], top[0] - centre[0]) + math.radians(heading_offset_deg)
         return float(centre[0]), float(centre[1]), wrap(th)
 
-    def camera_moved(self, dets, corner_ids, tol_px=8.0):
-        """True if a visible corner marker is far from where it was at calibration time."""
-        for d in dets:
-            if d.id in corner_ids and d.id in self.corner_px:
-                if np.linalg.norm(d.centre - np.array(self.corner_px[d.id])) > tol_px:
-                    return True
-        return False
-
-
-def footprint(calib, pixels, height):
-    """Roundness and long-axis length of a silhouette projected into the floor frame."""
-    pts = calib.to_plane(pixels, height).astype(np.float32)
-    short, long = sorted(cv2.minAreaRect(pts)[1])
-    return (short / long, long) if long > 0 else None
-
 
 def wrap(a):
     return (a + math.pi) % (2 * math.pi) - math.pi
-
-
-class CornerAccumulator:
-    """Averages corner marker centres over several frames for a stable calibration."""
-
-    def __init__(self, corner_ids, frames_needed=15):
-        self.ids = set(corner_ids)
-        self.n = frames_needed
-        self.samples = {i: [] for i in self.ids}
-
-    def add(self, dets):
-        for d in dets:
-            if d.id in self.ids:
-                self.samples[d.id].append(d.centre)
-
-    def ready(self):
-        return all(len(v) >= self.n for v in self.samples.values())
-
-    def progress(self):
-        return {i: len(v) for i, v in self.samples.items()}
-
-    def centres(self):
-        return {i: tuple(np.median(np.array(v[-self.n:]), axis=0)) for i, v in self.samples.items() if v}

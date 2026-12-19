@@ -38,22 +38,50 @@ def list_cameras(max_index=5):
     return found
 
 
+def auto_open(cc, max_index=4, rounds=4):
+    """Windows may number the cameras differently from one probe to the next: use the one that delivers the
+    wanted width (the overhead camera gives 2560, the laptop webcam only 1280). Probes are repeated."""
+    for _ in range(rounds):
+        for i in range(max_index):
+            cap = open_capture(i, cc.backend)
+            if cap is None:
+                continue
+            if cap.isOpened():
+                cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                cap.set(cv2.CAP_PROP_FRAME_WIDTH, cc.width)
+                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, cc.height)
+                ok = False
+                for _ in range(5):
+                    ok, frame = cap.read()
+                if ok and frame.shape[1] == cc.width:
+                    print(f"[camera] auto: index {i} delivers {cc.width}x{cc.height}")
+                    return i, cap            # keep it open: opening again may hand out another camera
+            cap.release()
+            time.sleep(0.4)
+    raise RuntimeError(f"No camera delivers {cc.width}x{cc.height}. Plug in the overhead camera, close Teams/Camera "
+                       f"apps, or set camera.index and a lower width/height in config.yaml.")
+
+
 class Camera:
     def __init__(self, cc):
-        self.cap = open_capture(cc.index, cc.backend)
-        stream = is_stream(cc.index)
+        if str(cc.index) == "auto":
+            index, self.cap = auto_open(cc)
+        else:
+            index, self.cap = cc.index, open_capture(cc.index, cc.backend)
+        self.index = index
+        stream = is_stream(index)
         if not self.cap.isOpened() and not stream and cc.backend == "auto" and platform.system() == "Windows":
             for other in ("msmf", "any"):  # camera busy or refused by DirectShow: try the other drivers
                 self.cap.release()
-                self.cap = open_capture(cc.index, other)
+                self.cap = open_capture(index, other)
                 if self.cap.isOpened():
                     print(f"[camera] DirectShow failed, using {other}")
                     break
         if not self.cap.isOpened():
             if stream:
-                raise RuntimeError(f"Cannot open the camera stream {cc.index}. Is the phone app running, and are the "
+                raise RuntimeError(f"Cannot open the camera stream {index}. Is the phone app running, and are the "
                                    f"phone and laptop on the same Wi-Fi? Open the address in a browser to check.")
-            raise RuntimeError(f"Cannot open camera index {cc.index}. Run 'python run.py check' to list cameras "
+            raise RuntimeError(f"Cannot open camera index {index}. Run 'python run.py --check' to list cameras "
                                f"and set camera.index in config.yaml.")
         if stream:  # the phone app sets resolution, focus and exposure itself
             self._start(cc)
@@ -87,7 +115,7 @@ class Camera:
         if self.frame is None:
             raise RuntimeError("Camera opened but delivers no frames.")
         h, w = self.frame.shape[:2]
-        print(f"[camera] index {cc.index}: {w}x{h}")
+        print(f"[camera] index {self.index}: {w}x{h}")
 
     def _loop(self):
         while self._run:
@@ -106,27 +134,4 @@ class Camera:
     def close(self):
         self._run = False
         self._thread.join(timeout=1)
-        self.cap.release()
-
-
-class VideoFileCamera:
-    """Plays back a recorded raw.mp4 for --replay."""
-
-    def __init__(self, filename, fps=10):
-        self.cap = cv2.VideoCapture(filename)
-        if not self.cap.isOpened():
-            raise RuntimeError(f"Cannot open video {filename}")
-        self.fps = self.cap.get(cv2.CAP_PROP_FPS) or fps
-        self.n = 0
-        self.ended = False
-
-    def read(self):
-        ok, frame = self.cap.read()
-        if not ok:
-            self.ended = True
-            return None, self.n / self.fps
-        self.n += 1
-        return frame, self.n / self.fps
-
-    def close(self):
         self.cap.release()

@@ -3,3 +3,8 @@ logs/
 __pycache__/
 .pytest_cache/
 calibration/*.json
+*.avi
+*.mp4
+*.log
+.claude/settings.local.json
+.env
